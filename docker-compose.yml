@@ -17,6 +17,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - divvy_net
 
   pgadmin:
     image: dpage/pgadmin4:8
@@ -32,6 +34,32 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - divvy_net
+
+  # Python ingestion pipeline (built from ./Dockerfile). Runs once and exits:
+  # downloads INGEST_YEAR/INGEST_MONTH and loads it into raw.divvy_trips.
+  ingestion:
+    build: .
+    image: divvy_ingestion
+    container_name: divvy_ingestion
+    restart: "no"
+    environment:
+      # "postgres" is the service name above; Docker's network DNS resolves it
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    command: ["--year", "${INGEST_YEAR:-2024}", "--month", "${INGEST_MONTH:-6}"]
+    volumes:
+      # Raw CSV files are also kept on your machine in ./data/raw
+      - ./data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - divvy_net
 
   kestra:
     image: kestra/kestra:v1.3.47
@@ -63,9 +91,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - divvy_net
 
 volumes:
   postgres_data:
   pgadmin_data:
   kestra_data:
   kestra_storage:
+
+# One private network for all services, so they reach each other by name
+networks:
+  divvy_net:
+    name: divvy_net

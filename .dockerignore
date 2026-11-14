@@ -1,0 +1,11 @@
+# Keep the build small and secrets out of the image
+.git
+.env
+data/
+docs/
+flows/
+*.pdf
+__pycache__/
+*.pyc
+.venv/
+venv/
