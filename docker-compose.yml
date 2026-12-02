@@ -41,7 +41,7 @@ services:
   # downloads INGEST_YEAR/INGEST_MONTH and loads it into raw.divvy_trips.
   ingestion:
     build: .
-    image: divvy_ingestion
+    image: divvy_pipeline:latest
     container_name: divvy_ingestion
     restart: "no"
     environment:
@@ -65,7 +65,7 @@ services:
   # Runs once after ingestion succeeded, then exits. Rebuilds everything from raw.
   transform:
     build: .
-    image: divvy_ingestion
+    image: divvy_pipeline:latest
     container_name: divvy_transform
     restart: "no"
     entrypoint: ["python", "scripts/transform.py"]
@@ -83,11 +83,14 @@ services:
     networks:
       - divvy_net
 
+  # Phase 4: Kestra orchestrates the whole pipeline (flows/main_pipeline.yml).
+  # Each Python step runs as a container of the divvy_pipeline image on divvy_net,
+  # started through the Docker socket. UI: http://localhost:8081
   kestra:
     image: kestra/kestra:v1.3.47
     container_name: divvy_kestra
     restart: unless-stopped
-    user: root
+    user: root                 # needed to use the Docker socket
     command: server local
     environment:
       KESTRA_CONFIGURATION: |
@@ -98,6 +101,21 @@ services:
             basic-auth:
               username: ${KESTRA_USER}
               password: ${KESTRA_PASSWORD}
+          plugins:
+            configurations:
+              # lets tasks mount the divvy_raw_data volume (raw CSV cache)
+              - type: io.kestra.plugin.scripts.runner.docker.Docker
+                values:
+                  volume-enabled: true
+        micronaut:
+          io:
+            watch:
+              # Local flow sync: every file in ./flows is loaded into Kestra when it
+              # starts. On Windows/macOS edits are not seen live: after editing a flow
+              # run `docker compose restart kestra` (or the import command in README.md).
+              enabled: true
+              paths:
+                - /app/flows
       # Exposed to flows as {{ envs.postgres_user }} etc.
       ENV_POSTGRES_USER: ${POSTGRES_USER}
       ENV_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -107,9 +125,8 @@ services:
     volumes:
       - kestra_data:/app/data        # Kestra's own database
       - kestra_storage:/app/storage  # task outputs
-      # Repo folders the flows use (read-only)
-      - ./scripts:/app/repo/scripts:ro
-      - ./sql:/app/repo/sql:ro
+      - ./flows:/app/flows           # flow definitions (local flow sync)
+      - /var/run/docker.sock:/var/run/docker.sock   # lets Kestra start task containers
     depends_on:
       postgres:
         condition: service_healthy
@@ -121,6 +138,9 @@ volumes:
   pgadmin_data:
   kestra_data:
   kestra_storage:
+  # Raw CSV cache for Kestra runs, so each month is downloaded only once.
+  divvy_raw_data:
+    name: divvy_raw_data
 
 # One private network for all services, so they reach each other by name
 networks:

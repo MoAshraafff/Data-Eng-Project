@@ -1,6 +1,6 @@
 # Chicago Bike-Share Analytics Pipeline
 
-Data Engineering course project — Phase 3: Data Cleaning, Modeling & PostgreSQL Storage.
+Data Engineering course project — Phase 4: Workflow Orchestration & Automation with Kestra.
 
 Dataset: [Divvy Trip Data](https://divvy-tripdata.s3.amazonaws.com/index.html) (Chicago bike-share). See [docs/Phase1_Proposal.pdf](docs/Phase1_Proposal.pdf).
 
@@ -21,7 +21,8 @@ Each finished phase is tagged, so you can open the repo exactly as it was at tha
 |---|---|---|
 | 1. Proposal & environment setup | [`phase-1`](../../tree/phase-1) | Proposal, architecture, PostgreSQL + pgAdmin in Docker, folder structure, first extract script, Kestra |
 | 2. Ingestion, raw storage & containerization | [`phase-2`](../../tree/phase-2) | Python ingestion pipeline with retries and run logging, raw schema (`raw.divvy_trips`, `raw.ingestion_log`), Dockerfile + `ingestion` service, raw data profiling, [phase 2 notes](docs/phase2_notes.md), [data dictionary](docs/data_dictionary.md) |
-| 3. Cleaning, modeling & PostgreSQL storage | `phase-3` | Modular cleaning (`scripts/clean.py`), `scripts/transform.py`, star schema + analytical views (`sql/schema.sql`), row-count checks (`sql/checks.sql`), [phase 3 notes](docs/phase3_notes.md) |
+| 3. Cleaning, modeling & PostgreSQL storage | [`phase-3`](../../tree/phase-3) | Modular cleaning (`scripts/clean.py`), `scripts/transform.py`, star schema + analytical views (`sql/schema.sql`), row-count checks (`sql/checks.sql`), [phase 3 notes](docs/phase3_notes.md) |
+| 4. Orchestration & automation with Kestra | `phase-4` | End-to-end Kestra flow (`flows/main_pipeline.yml`): ingest → clean → load → quality checks, monthly schedule, idempotent re-runs, quality gate (`sql/quality_checks.sql`), [phase 4 notes](docs/phase4_notes.md) |
 
 To see only what changed in a phase: [Phase 1 → Phase 2 changes](../../compare/phase-1...phase-2).
 
@@ -34,16 +35,20 @@ To see only what changed in a phase: [Phase 1 → Phase 2 changes](../../compare
 │   ├── extract_divvy.py  #   downloads a month from the source (with retries)
 │   ├── load_raw.py       #   loads the CSV into PostgreSQL untouched
 │   ├── clean.py          #   Phase 3: cleaning rules (pandas, no DB code)
-│   └── transform.py      #   Phase 3: raw -> staging -> analytics, with reconciliation
+│   ├── transform.py      #   raw -> staging (--step clean) -> analytics (--step load)
+│   ├── quality_checks.py #   Phase 4: runs sql/quality_checks.sql, exit 1 on any failure
+│   └── log_setup.py      #   logging: info to stdout, errors to stderr (ERROR in Kestra)
 ├── sql/
 │   ├── 01_create_tables.sql  # raw schema: raw.divvy_trips, raw.ingestion_log
 │   ├── 02_profile_raw.sql    # data quality checks on the raw data
 │   ├── schema.sql            # Phase 3: staging + analytics tables, keys, constraints, indexes, views
 │   ├── load_analytics.sql    # Phase 3: builds dim_date, dim_station, fact_trips
-│   └── checks.sql            # Phase 3: row counts, integrity checks, view results
-├── flows/                # Kestra YAML orchestration flows
-├── Dockerfile            # image for the ingestion service
-├── docker-compose.yml    # postgres, pgadmin, ingestion, kestra on one network
+│   ├── checks.sql            # Phase 3: row counts, integrity checks, view results
+│   └── quality_checks.sql    # Phase 4: 14 pass/fail checks, the pipeline's quality gate
+├── flows/
+│   └── main_pipeline.yml # Phase 4: the end-to-end Kestra flow
+├── Dockerfile            # divvy_pipeline image: compose services + every Kestra Python task
+├── docker-compose.yml    # postgres, pgadmin, ingestion, transform, kestra on one network
 ├── .env.example
 └── README.md
 ```
@@ -54,10 +59,11 @@ To see only what changed in a phase: [Phase 1 → Phase 2 changes](../../compare
 |---|---|---|
 | `postgres` | `localhost:5432` | Database; raw data in schema `raw` |
 | `pgadmin` | <http://localhost:8080> | Database web UI |
-| `ingestion` | — | Python pipeline (built from `Dockerfile`); runs once and exits |
-| `kestra` | <http://localhost:8081> | Orchestrator, runs the same pipeline on demand |
+| `ingestion` | — | Python ingestion (built from `Dockerfile`); runs once and exits |
+| `transform` | — | Phase 3 clean + load; runs once after `ingestion` and exits |
+| `kestra` | <http://localhost:8081> | Orchestrator: runs the whole pipeline (`main_pipeline`) on demand and on a monthly schedule |
 
-All four are on the `divvy_net` Docker network and reach each other by service name (the ingestion container connects to host `postgres`).
+All of them are on the `divvy_net` Docker network and reach each other by service name (the ingestion container connects to host `postgres`).
 
 ## How to run
 
@@ -109,18 +115,47 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) insta
    docker compose down
    ```
 
-### Optional: run through Kestra
+## Run the pipeline with Kestra (Phase 4)
 
-Load the flow into Kestra (again after every edit to `flows/divvy_pipeline.yml`), using `KESTRA_USER` / `KESTRA_PASSWORD` from `.env`. On Windows PowerShell write `curl.exe`:
+Kestra runs every step in order: **ingest → clean → load → quality checks**. Each Python step
+runs as a container of the `divvy_pipeline` image on `divvy_net`.
+
+1. Build the image and start everything (step 2 above). The image must exist before the first Kestra run:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+2. Open <http://localhost:8081> and log in with `KESTRA_USER` / `KESTRA_PASSWORD` from `.env`.
+   The flow is loaded automatically from `flows/main_pipeline.yml`.
+
+3. **Flows → divvy → main_pipeline → Execute**, choose the year and month (default 2024 / 6), then **Execute**.
+   Follow the run in the **Gantt** / **Topology** tabs. **Logs** has every step's output, and
+   `row_counts` → **Outputs** has the row count of every table.
+
+   Or from a terminal (on Windows PowerShell write `curl.exe`):
+
+   ```bash
+   curl -u "admin@example.com:ChangeMe123" -X POST -F year=2024 -F month=7 http://localhost:8081/api/v1/main/executions/divvy/main_pipeline
+   ```
+
+4. Run it again with the same month: the row counts stay the same, so nothing is duplicated. See
+   [docs/phase4_notes.md](docs/phase4_notes.md) for why and for the proof query.
+
+5. The flow also runs by itself at 06:00 (Cairo time) on the 1st of every month and loads the month two months back.
+   Turn it on or off on the flow's **Triggers** tab.
+
+**After editing `flows/main_pipeline.yml`**, reload it with `docker compose restart kestra`, or import it without a restart:
 
 ```bash
-curl -u "admin@example.com:ChangeMe123" -X POST -F fileUpload=@flows/divvy_pipeline.yml http://localhost:8081/api/v1/main/flows/import
+curl -u "admin@example.com:ChangeMe123" -X POST -F fileUpload=@flows/main_pipeline.yml http://localhost:8081/api/v1/main/flows/import
 ```
 
-Then open <http://localhost:8081> → **Flows → divvy_pipeline → Execute** and pick a year and month.
+**After changing anything in `scripts/` or `sql/`**, rebuild the image the Kestra tasks use: `docker compose build ingestion`.
 
 ## Documentation
 
 - [docs/phase2_notes.md](docs/phase2_notes.md): how ingestion works, where raw data is stored, data quality issues found
 - [docs/phase3_notes.md](docs/phase3_notes.md): cleaning decisions, star schema, views, expected row counts
+- [docs/phase4_notes.md](docs/phase4_notes.md): Kestra flow, scheduling, idempotency, debugging, test results, demo script
 - [docs/data_dictionary.md](docs/data_dictionary.md): every column in the raw tables

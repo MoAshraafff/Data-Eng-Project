@@ -1,0 +1,158 @@
+id: main_pipeline
+namespace: divvy
+description: |
+  **Divvy bike-share pipeline, end to end (Phase 4).**
+
+  Ingestion -> Cleaning -> PostgreSQL loading -> SQL quality checks, in strict order.
+  Every Python step runs in the project's own Docker image (`divvy_pipeline`, built from
+  the repo's Dockerfile) on the `divvy_net` network, so it reaches PostgreSQL by the host
+  name `postgres`, exactly like the docker compose services.
+
+  Safe to re-run: every step replaces what it wrote before, so running the flow again on
+  the same month never duplicates rows. See docs/phase4_notes.md.
+
+labels:
+  project: divvy-bike-share
+  phase: "4"
+
+inputs:
+  - id: year
+    type: INT
+    displayName: Year
+    description: Year of the Divvy trip file to ingest (manual runs; the schedule computes its own)
+    defaults: 2024
+    min: 2020
+    max: 2100
+  - id: month
+    type: INT
+    displayName: Month
+    description: Month of the Divvy trip file to ingest (1-12)
+    defaults: 6
+    min: 1
+    max: 12
+
+# Never let two runs write to the same tables at once: a second run waits in the queue.
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
+# The month to load: the inputs for a manual run; for a scheduled run, the month two
+# months before the schedule date (computed here, so backfills get the right month too).
+variables:
+  year: "{% if trigger.date is defined %}{{ trigger.date | dateAdd(-2, 'MONTHS') | date('yyyy') }}{% else %}{{ inputs.year }}{% endif %}"
+  month: "{% if trigger.date is defined %}{{ trigger.date | dateAdd(-2, 'MONTHS') | date('M') }}{% else %}{{ inputs.month }}{% endif %}"
+  period: "{{ render(vars.year) }}-{{ render(vars.month) | number < 10 ? '0' : '' }}{{ render(vars.month) }}"
+
+tasks:
+  - id: start
+    type: io.kestra.plugin.core.log.Log
+    message: "Pipeline started for {{ render(vars.period) }} (execution {{ execution.id }}, started by: {% if trigger.date is defined %}schedule {{ trigger.date }}{% else %}manual run{% endif %})"
+
+  # 1. Download the month and load it untouched into raw.divvy_trips.
+  #    Idempotent: the file's earlier rows are deleted and reloaded in one transaction.
+  - id: ingest
+    type: io.kestra.plugin.scripts.shell.Commands
+    description: Source -> raw.divvy_trips (scripts/ingest.py)
+    timeout: PT30M
+    retry:
+      type: constant
+      interval: PT20S
+      maxAttempts: 2
+    commands:
+      - python /app/scripts/ingest.py --year {{ render(vars.year) }} --month {{ render(vars.month) }}
+
+  # 2. Clean raw -> staging.trips_clean + staging.rejected_trips (TRUNCATE + reload).
+  - id: clean
+    type: io.kestra.plugin.scripts.shell.Commands
+    description: raw.divvy_trips -> staging (scripts/clean.py rules)
+    timeout: PT30M
+    commands:
+      - python /app/scripts/transform.py --step clean
+
+  # 3. Load staging -> analytics star schema (TRUNCATE + reload, refresh the MV).
+  - id: load
+    type: io.kestra.plugin.scripts.shell.Commands
+    description: staging -> analytics.dim_date, dim_station, fact_trips (sql/load_analytics.sql)
+    timeout: PT30M
+    commands:
+      - python /app/scripts/transform.py --step load
+
+  # 4. Quality gate: fails the execution if any check finds bad rows.
+  - id: quality_checks
+    type: io.kestra.plugin.scripts.shell.Commands
+    description: 14 SQL checks (sql/quality_checks.sql); fails on any bad row
+    timeout: PT10M
+    commands:
+      - python /app/scripts/quality_checks.py --kestra --run-label {{ execution.id }}
+
+  # 5. Evidence: Kestra queries PostgreSQL directly (JDBC plugin). The row counts in
+  #    this task's Outputs tab must be identical after a second run on the same data.
+  - id: row_counts
+    type: io.kestra.plugin.jdbc.postgresql.Query
+    description: Row count of every table, straight from PostgreSQL
+    url: jdbc:postgresql://postgres:5432/{{ envs.postgres_db }}
+    username: "{{ envs.postgres_user }}"
+    password: "{{ envs.postgres_password }}"
+    fetchType: FETCH
+    sql: |
+      SELECT table_name, row_count FROM (
+                  SELECT 1 AS ord, 'raw.divvy_trips' AS table_name, count(*) AS row_count FROM raw.divvy_trips
+        UNION ALL SELECT 2, 'staging.trips_clean',          count(*) FROM staging.trips_clean
+        UNION ALL SELECT 3, 'staging.rejected_trips',       count(*) FROM staging.rejected_trips
+        UNION ALL SELECT 4, 'analytics.dim_date',           count(*) FROM analytics.dim_date
+        UNION ALL SELECT 5, 'analytics.dim_station',        count(*) FROM analytics.dim_station
+        UNION ALL SELECT 6, 'analytics.fact_trips',         count(*) FROM analytics.fact_trips
+        UNION ALL SELECT 7, 'analytics.mv_station_monthly', count(*) FROM analytics.mv_station_monthly
+        UNION ALL SELECT 8, 'duplicate ride_ids in fact_trips', count(*) - count(DISTINCT ride_id) FROM analytics.fact_trips
+      ) t ORDER BY ord
+
+  - id: summary
+    type: io.kestra.plugin.core.log.Log
+    message: |
+      Pipeline SUCCESS for {{ render(vars.period) }}.
+      Quality checks: {{ outputs.quality_checks.vars.checks_total - outputs.quality_checks.vars.checks_failed }}/{{ outputs.quality_checks.vars.checks_total }} passed.
+      Row counts:
+      {% for r in outputs.row_counts.rows %}  {{ r.table_name }} = {{ r.row_count }}
+      {% endfor %}
+
+# Runs only when a task above fails: names the failed task and repeats its error lines.
+errors:
+  - id: report_failure
+    type: io.kestra.plugin.core.log.Log
+    level: ERROR
+    message: |
+      Pipeline FAILED for {{ render(vars.period) }} (execution {{ execution.id }}).
+      {% for l in errorLogs() %}{% if not (l.message contains 'Exception') %}[{{ l.taskId }}] {{ l.message }}
+      {% endif %}{% endfor %}
+      Fix the cause, then Replay the failed task (Gantt tab) or run the flow again: every step is idempotent.
+
+triggers:
+  # Monthly: on the 1st at 06:00 Cairo time, load the month TWO months back
+  # (Divvy publishes a month's file during the following month; on 1 Dec, October is out).
+  # The month is computed in `variables` above. Each scheduled run also rebuilds
+  # staging + analytics from everything in raw.
+  - id: monthly_schedule
+    type: io.kestra.plugin.core.trigger.Schedule
+    description: 1st of every month, 06:00 Africa/Cairo
+    cron: "0 6 1 * *"
+    timezone: Africa/Cairo
+
+# Every Python step uses the project image, on the project network, with the raw CSV
+# cache in a named volume so a month is downloaded only once.
+pluginDefaults:
+  - type: io.kestra.plugin.scripts.shell.Commands
+    values:
+      containerImage: divvy_pipeline:latest
+      taskRunner:
+        type: io.kestra.plugin.scripts.runner.docker.Docker
+        pullPolicy: NEVER          # local image built by docker compose, not on Docker Hub
+        networkMode: divvy_net
+        entryPoint: []             # ignore the image's ENTRYPOINT (ingest.py); run the command given
+        volumes:
+          - divvy_raw_data:/app/data
+      env:
+        POSTGRES_HOST: postgres
+        POSTGRES_PORT: "5432"
+        POSTGRES_USER: "{{ envs.postgres_user }}"
+        POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+        POSTGRES_DB: "{{ envs.postgres_db }}"

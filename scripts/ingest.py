@@ -22,6 +22,7 @@ from pathlib import Path
 
 from extract_divvy import DEFAULT_RAW_DIR, SourceError, download_month, month_url
 from load_raw import connect, count_csv_rows, ensure_tables, finish_run, load_csv, start_run
+from log_setup import setup_logging
 
 DDL_PATH = Path(__file__).resolve().parent.parent / "sql" / "01_create_tables.sql"
 
@@ -82,12 +83,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    logging.basicConfig(
-        stream=sys.stdout,  # stdout, so tools like Kestra don't show INFO lines as errors
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-7s | %(name)-7s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    setup_logging()
     try:
         sys.exit(run(parse_args()))
     except Exception:

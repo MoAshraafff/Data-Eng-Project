@@ -91,6 +91,10 @@ def load_csv(conn: psycopg.Connection, csv_path: Path, run_id: int) -> int:
     """
     cols = ", ".join(EXPECTED_COLUMNS)
     with conn.transaction():
+        # Two loads of the same file at the same time (e.g. the compose `ingestion`
+        # container and a Kestra run) could each delete, then each insert: duplicates.
+        # This lock makes the second load wait until the first has committed.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('raw.divvy_trips:' || %s))", (csv_path.name,))
         deleted = conn.execute(
             "DELETE FROM raw.divvy_trips WHERE _source_file = %s", (csv_path.name,)
         ).rowcount
