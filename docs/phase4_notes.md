@@ -165,13 +165,42 @@ SELECT run_id, started_at, status, source_status, rows_loaded FROM raw.ingestion
 
 ## 8. Screenshots
 
-Save these in `docs/screenshots/` (Kestra UI at <http://localhost:8081>):
+All taken from the Kestra UI (<http://localhost:8081>) on 2 Dec 2026.
 
-1. `01_topology_success.png`: a green execution, **Topology** tab (or Gantt) with all 7 tasks green.
-2. `02_row_counts_run1.png` and `03_row_counts_run2.png`: the `row_counts` task's **Outputs** for two runs of the same month.
-3. `04_failed_gantt.png`: the 2030-01 execution, Gantt with `ingest` red.
-4. `05_failed_logs.png`: the same execution, **Logs** filtered on ERROR, showing `File not found at source` and `report_failure`.
-5. `06_triggers.png`: the flow's **Triggers** tab with `monthly_schedule`.
+### Successful run: topology and Gantt
+
+Execution `6mP4o6Fazypz4QgwKgOYst` (June 2024). All 7 tasks are green. The Gantt shows them running one
+after the other, about 3 minutes in total.
+
+![Successful execution, Topology tab](screenshots/01_topology_success.png)
+
+![Successful execution, Gantt tab](screenshots/02_gantt_success.png)
+
+### Idempotency: two runs of the same month, same row counts
+
+The `summary` task log of two runs on June 2024: `39KAIiIq0hkuMYiTvoMbkn` (run 1) and `6mP4o6Fazypz4QgwKgOYst`
+(run 2). The counts are identical and `duplicate ride_ids in fact_trips = 0`.
+
+![Run 1 row counts](screenshots/03_row_counts_run1.png)
+
+![Run 2 row counts](screenshots/04_row_counts_run2.png)
+
+### Failed run: Gantt and ERROR logs
+
+Execution `4FhPkprzyiDRIfaXzyJ8d9` (2030-01, a month that is not published). `ingest` is red: it failed after
+2 attempts (warning icon = retried). `clean`, `load` and the rest never ran, and `report_failure` ran instead.
+With the logs filtered on ERROR, the cause is the first line: `File not found at source`. `report_failure`
+repeats it under the name of the failed task, `[ingest]`.
+
+![Failed execution, Gantt tab](screenshots/05_failed_gantt.png)
+
+![Failed execution, Logs filtered on ERROR](screenshots/06_failed_logs.png)
+
+### Schedule
+
+The flow's **Triggers** tab: `monthly_schedule` is enabled and the next run is 1 Jan 2027 06:00 (Cairo).
+
+![Triggers tab](screenshots/07_triggers.png)
 
 ## 9. Known limitations
 
