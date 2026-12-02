@@ -61,6 +61,28 @@ services:
     networks:
       - divvy_net
 
+  # Phase 3: cleans raw.divvy_trips and builds staging + the analytics star schema.
+  # Runs once after ingestion succeeded, then exits. Rebuilds everything from raw.
+  transform:
+    build: .
+    image: divvy_ingestion
+    container_name: divvy_transform
+    restart: "no"
+    entrypoint: ["python", "scripts/transform.py"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ingestion:
+        condition: service_completed_successfully
+    networks:
+      - divvy_net
+
   kestra:
     image: kestra/kestra:v1.3.47
     container_name: divvy_kestra

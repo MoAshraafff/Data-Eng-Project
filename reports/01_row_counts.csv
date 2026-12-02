@@ -1,0 +1,8 @@
+"table_name","rows"
+"analytics.dim_date","61"
+"analytics.dim_station","1469"
+"analytics.mv_station_monthly","2713"
+"staging.rejected_trips","36527"
+"analytics.fact_trips","1423156"
+"raw.divvy_trips","1459683"
+"staging.trips_clean","1423156"

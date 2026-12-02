@@ -1,6 +1,6 @@
 # Chicago Bike-Share Analytics Pipeline
 
-Data Engineering course project — Phase 2: Data Ingestion, Raw Storage & Containerization.
+Data Engineering course project — Phase 3: Data Cleaning, Modeling & PostgreSQL Storage.
 
 Dataset: [Divvy Trip Data](https://divvy-tripdata.s3.amazonaws.com/index.html) (Chicago bike-share). See [docs/Phase1_Proposal.pdf](docs/Phase1_Proposal.pdf).
 
@@ -21,6 +21,7 @@ Each finished phase is tagged, so you can open the repo exactly as it was at tha
 |---|---|---|
 | 1. Proposal & environment setup | [`phase-1`](../../tree/phase-1) | Proposal, architecture, PostgreSQL + pgAdmin in Docker, folder structure, first extract script, Kestra |
 | 2. Ingestion, raw storage & containerization | [`phase-2`](../../tree/phase-2) | Python ingestion pipeline with retries and run logging, raw schema (`raw.divvy_trips`, `raw.ingestion_log`), Dockerfile + `ingestion` service, raw data profiling, [phase 2 notes](docs/phase2_notes.md), [data dictionary](docs/data_dictionary.md) |
+| 3. Cleaning, modeling & PostgreSQL storage | `phase-3` | Modular cleaning (`scripts/clean.py`), `scripts/transform.py`, star schema + analytical views (`sql/schema.sql`), row-count checks (`sql/checks.sql`), [phase 3 notes](docs/phase3_notes.md) |
 
 To see only what changed in a phase: [Phase 1 → Phase 2 changes](../../compare/phase-1...phase-2).
 
@@ -31,10 +32,15 @@ To see only what changed in a phase: [Phase 1 → Phase 2 changes](../../compare
 ├── scripts/              # Python ingestion code + requirements.txt
 │   ├── ingest.py         #   entry point: runs the pipeline and logs the run
 │   ├── extract_divvy.py  #   downloads a month from the source (with retries)
-│   └── load_raw.py       #   loads the CSV into PostgreSQL untouched
+│   ├── load_raw.py       #   loads the CSV into PostgreSQL untouched
+│   ├── clean.py          #   Phase 3: cleaning rules (pandas, no DB code)
+│   └── transform.py      #   Phase 3: raw -> staging -> analytics, with reconciliation
 ├── sql/
 │   ├── 01_create_tables.sql  # raw schema: raw.divvy_trips, raw.ingestion_log
-│   └── 02_profile_raw.sql    # data quality checks on the raw data
+│   ├── 02_profile_raw.sql    # data quality checks on the raw data
+│   ├── schema.sql            # Phase 3: staging + analytics tables, keys, constraints, indexes, views
+│   ├── load_analytics.sql    # Phase 3: builds dim_date, dim_station, fact_trips
+│   └── checks.sql            # Phase 3: row counts, integrity checks, view results
 ├── flows/                # Kestra YAML orchestration flows
 ├── Dockerfile            # image for the ingestion service
 ├── docker-compose.yml    # postgres, pgadmin, ingestion, kestra on one network
@@ -116,4 +122,5 @@ Then open <http://localhost:8081> → **Flows → divvy_pipeline → Execute** a
 ## Documentation
 
 - [docs/phase2_notes.md](docs/phase2_notes.md): how ingestion works, where raw data is stored, data quality issues found
+- [docs/phase3_notes.md](docs/phase3_notes.md): cleaning decisions, star schema, views, expected row counts
 - [docs/data_dictionary.md](docs/data_dictionary.md): every column in the raw tables
